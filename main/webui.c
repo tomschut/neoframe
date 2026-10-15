@@ -61,6 +61,8 @@ static esp_err_t send_page(httpd_req_t *req) {
         "<option value=ac_power%s>ac_power</option></select>"
         "<div class=checkline><input id=led name=led_enabled type=checkbox value=1%s>"
         "<label for=led style=margin:0>LED enabled</label></div>"
+        "<div class=checkline><input id=transition name=soft_transition type=checkbox value=1%s>"
+        "<label for=transition style=margin:0>Soft bloom transition for changed images</label></div>"
         "<h3>Firmware</h3><p>Running version: <code>%s</code></p>"
         "<label>Firmware URL (optional)</label><input name=firmware_url type=url maxlength=500 value=\"%s\">"
         "<button type=submit>Save</button>"
@@ -87,6 +89,7 @@ static esp_err_t send_page(httpd_req_t *req) {
         strcmp(s_config->power_profile,"always_on")?"":" selected",
         strcmp(s_config->power_profile,"ac_power")?"":" selected",
         s_config->led_enabled?" checked":"",
+        s_config->soft_transition?" checked":"",
         version, firmware_url,
         s_paused&&*s_paused?"Paused":"Active",
         s_paused&&*s_paused?"resume":"pause",
@@ -146,7 +149,7 @@ static esp_err_t handle_save(httpd_req_t *req) {
     body[received]=0;
 
     char image_url[512]={0}, config_url[512]={0}, firmware_url[512]={0}, interval[16]={0}, start[6]={0}, stop[6]={0},
-        power_profile[16]={0}, led[4]={0};
+        power_profile[16]={0}, led[4]={0}, soft_transition[4]={0};
     nf_form_field(body,"image_url",image_url,sizeof(image_url));
     nf_form_field(body,"config_url",config_url,sizeof(config_url));
     nf_form_field(body,"firmware_url",firmware_url,sizeof(firmware_url));
@@ -155,6 +158,7 @@ static esp_err_t handle_save(httpd_req_t *req) {
     nf_form_field(body,"stop",stop,sizeof(stop));
     nf_form_field(body,"power_profile",power_profile,sizeof(power_profile));
     nf_form_field(body,"led_enabled",led,sizeof(led));
+    nf_form_field(body,"soft_transition",soft_transition,sizeof(soft_transition));
     char submitted_timezone[64]={0};
     nf_form_field(body,"timezone",submitted_timezone,sizeof(submitted_timezone));
     free(body);
@@ -179,8 +183,8 @@ static esp_err_t handle_save(httpd_req_t *req) {
     char json[3900];
     int n=snprintf(json,sizeof(json),
         "{\"timezone\":\"%s\",\"image_url\":\"%s\",\"config_url\":\"%s\",\"firmware_url\":\"%s\",\"update_interval_s\":%ld,"
-        "\"active_start\":\"%s\",\"active_end\":\"%s\",\"power_profile\":\"%s\",\"led_enabled\":%s}",
-        timezone_e,image_url_e,config_url_e,firmware_url_e,minutes>0?minutes*60:0,start_e,stop_e,power_profile_e,*led?"true":"false");
+        "\"active_start\":\"%s\",\"active_end\":\"%s\",\"power_profile\":\"%s\",\"led_enabled\":%s,\"soft_transition\":%s}",
+        timezone_e,image_url_e,config_url_e,firmware_url_e,minutes>0?minutes*60:0,start_e,stop_e,power_profile_e,*led?"true":"false",*soft_transition?"true":"false");
     if (n<0 || n>=(int)sizeof(json)) {
         snprintf(s_error,sizeof(s_error),"Submitted values too long.");
         return send_page(req);

@@ -35,7 +35,7 @@ esp_err_t nf_config_reset_wifi(nf_config *c) {
 }
 void nf_config_default(nf_config *c) {
     memset(c, 0, sizeof(*c));
-    c->version = 3; c->update_interval_s = 600; c->led_enabled = 1;
+    c->version = 4; c->update_interval_s = 600; c->led_enabled = 1;
     strcpy(c->active_start, "08:00"); strcpy(c->active_end, "00:00");
     strcpy(c->power_profile, "always_on");
     strcpy(c->timezone, "CET-1CEST,M3.5.0,M10.5.0/3");
@@ -56,7 +56,7 @@ bool nf_config_valid(const nf_config *c) {
     if (n && n < 8) return false;
     if (n == 64) for (size_t i = 0; i < n; ++i)
         if (!strchr("0123456789abcdefABCDEF", c->wifi_pass[i])) return false;
-    return c->version == 3 && c->paused <= 1 && *c->timezone && c->update_interval_s >= NF_MIN_INTERVAL && c->update_interval_s <= NF_DAY &&
+    return c->version == 4 && c->paused <= 1 && c->soft_transition <= 1 && *c->timezone && c->update_interval_s >= NF_MIN_INTERVAL && c->update_interval_s <= NF_DAY &&
         nf_url_valid(c->image_url, true) && nf_url_valid(c->config_url, true) &&
         nf_url_valid(c->firmware_url, true) && (!*c->firmware_version || *c->firmware_url) &&
         nf_time_valid(c->active_start) && nf_time_valid(c->active_end) && c->led_enabled <= 1 &&
@@ -135,6 +135,9 @@ bool nf_config_parse(const char *json, const nf_config *base, nf_config *out, bo
         } else if (!strcmp(k, "led_enabled")) {
             if (!cJSON_IsBool(item)) ok = false;
             else next.led_enabled = cJSON_IsTrue(item);
+        } else if (!strcmp(k, "soft_transition")) {
+            if (!cJSON_IsBool(item)) ok = false;
+            else next.soft_transition = cJSON_IsTrue(item);
         } else ok = false;
 #undef STR_FIELD
     }
@@ -154,13 +157,16 @@ esp_err_t nf_config_load(nf_config *c) {
     /* v1 used this exact prefix, rounded to four-byte struct alignment. */
     size_t legacy_size = (offsetof(nf_config, timezone) + 3) & ~(size_t)3;
     if (stored.version == 1 && n == legacy_size) {
-        stored.version=3;
+        stored.version=4;
         strcpy(stored.timezone,"CET-1CEST,M3.5.0,M10.5.0/3");
         stored.paused=0;
         /* Old low_power was inert: do not put an existing wall device to sleep on upgrade. */
         strcpy(stored.power_profile,"always_on");
     } else if (stored.version==2 && n==offsetof(nf_config,firmware_version)) {
-        stored.version=3;
+        stored.version=4;
+    } else if (stored.version==3 && n==offsetof(nf_config,soft_transition)) {
+        stored.version=4;
+        stored.soft_transition=0;
     } else if (n != sizeof(stored)) return ESP_ERR_INVALID_ARG;
     if (!nf_config_valid(&stored)) return ESP_ERR_INVALID_ARG;
     *c = stored; return ESP_OK;

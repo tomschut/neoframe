@@ -65,7 +65,7 @@ Once connected to WiFi, the device also serves a persistent settings page at
 `http://<device-ip>/` (port 80; the IP is logged as `sta ip:` at connect
 time, or check your router's DHCP client list). It exposes `image_url`,
 `config_url`, `firmware_url`, refresh interval, active window, `led_enabled`,
-and `power_profile` — everything the remote `config_url` path can already
+`soft_transition`, and `power_profile` — everything the remote `config_url` path can already
 change, plus `firmware_url` on top — plus a "Force reload now" button that
 bypasses the poll interval immediately, and a "Check & install firmware
 update now" button (see "Firmware updates (OTA)" below). **It never exposes
@@ -184,10 +184,13 @@ time; SNTP starts with WiFi and the image loop waits for valid time for HTTPS.
 
 Two PSRAM buffers preserve the last successful frame during a failed download.
 Refresh attempts are at least 180 seconds apart, with a 180-second boot cooldown
-to protect against repeated power cycling. The always-on loop attempts a daily
-refresh even on unchanged content and can re-render the RAM cache offline.
-This is best effort: a powered-off board, missing initial image or broken panel
-cannot guarantee a daily refresh.
+to protect against repeated power cycling. Unchanged HTTP responses (`304`) and
+identical `200` image bodies are never rendered. After the first image, changed
+images use a two-step centre-out partial-window reveal before the clean final
+refresh when **Soft bloom transition** is enabled; this is a software approximation
+of a bloom transition, not E Ink Ripple. It is disabled by default.
+This is best effort: a powered-off board, unavailable image service or broken panel
+prevents a later changed image from being displayed.
 
 ## Optional remote settings
 
@@ -195,10 +198,12 @@ Set `config_url` through serial. The remote endpoint must return the complete
 documented contract; missing required fields reject the entire update:
 
 ```json
-{"update_interval_s":600,"active_start":"08:00","active_end":"00:00","image_url":"http://192.168.1.10:8000/frame","led_enabled":false}
+{"update_interval_s":600,"active_start":"08:00","active_end":"00:00","image_url":"http://192.168.1.10:8000/frame","led_enabled":false,"soft_transition":true}
 ```
 
 Interval must be an integer from 180 to 86400 seconds. Times must be valid HH:MM.
+`soft_transition` is optional; `true` uses the slower software centre-out reveal
+for changed images, while `false` uses the original single full refresh.
 Duplicate keys, unknown fields, wrong types, overlong strings, malformed/partial JSON,
 HTTP errors and oversized JSON are ignored. WiFi credentials and `config_url` cannot
 be changed remotely. Optional `power_profile` accepts `low_power`, `always_on`, or
@@ -264,7 +269,8 @@ To serve your own already-packed image, use `--frame path/to/frame.bin`.
    Confirm image cycles continue and rejected settings do not change saved configuration.
 7. Set the image URL to `/frame/truncated`, `/frame/oversized`, `/frame/invalid`.
    Confirm no invalid frame is rendered, then restore `/frame`.
-8. Disconnect WiFi and test reconnection. Verify refresh spacing and daily cached refresh.
+8. Disconnect WiFi and test reconnection. Verify refresh spacing and that unchanged
+   responses do not refresh the panel.
 
 Host sanitizer tests exercise the production C configuration parser, storage adapter,
 pixel/geometry helpers and HTTP adapter with simulated NVS/network failures. They do

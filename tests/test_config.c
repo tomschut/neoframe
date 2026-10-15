@@ -53,10 +53,16 @@ int main(void) {
     const char *remote_ota="{\"update_interval_s\":600,\"image_url\":\"http://host/frame\",\"active_start\":\"08:00\",\"active_end\":\"22:00\",\"led_enabled\":false,\"firmware_version\":\"test-v2\",\"firmware_url\":\"http://host/fw.bin\"}";
     assert(nf_config_parse(remote_ota,&base,&out,true));
     assert(!strcmp(out.firmware_version,"test-v2"));
+    const char *remote_transition="{\"update_interval_s\":600,\"image_url\":\"http://host/frame\",\"active_start\":\"08:00\",\"active_end\":\"22:00\",\"led_enabled\":false,\"soft_transition\":true}";
+    assert(nf_config_parse(remote_transition,&base,&out,true) && out.soft_transition);
     assert(nf_config_parse(good,&out,&reloaded,true) && !*reloaded.firmware_version);
     assert(!nf_config_parse("{\"firmware_version\":\"test\"}",&base,&out,false));
     stored=out; stored.version=2; stored_size=offsetof(nf_config,firmware_version); exists=1;
-    assert(nf_config_load(&reloaded)==ESP_OK && reloaded.version==3 && !*reloaded.firmware_version);
+    assert(nf_config_load(&reloaded)==ESP_OK && reloaded.version==4 && !*reloaded.firmware_version);
+    stored_size=sizeof(stored);
+
+    stored=out; stored.version=3; stored.soft_transition=0; stored_size=offsetof(nf_config,soft_transition); exists=1;
+    assert(nf_config_load(&reloaded)==ESP_OK && reloaded.version==4 && !reloaded.soft_transition);
     stored_size=sizeof(stored);
 
     assert(nf_config_parse("{\"firmware_url\":\"https://host/fw.bin\"}",&base,&out,false));
@@ -79,7 +85,7 @@ int main(void) {
     memset(reset_expected.wifi_pass,0,sizeof(reset_expected.wifi_pass));
     assert(!memcmp(&out,&reset_expected,sizeof(out)));
     assert(nf_config_load(&reloaded)==ESP_OK && !memcmp(&reloaded,&reset_expected,sizeof(reloaded)));
-    stored.version=9; assert(nf_config_load(&reloaded)!=ESP_OK && reloaded.version==3);
+    stored.version=9; assert(nf_config_load(&reloaded)!=ESP_OK && reloaded.version==4);
     stored=base; memset(stored.wifi_ssid,'x',sizeof(stored.wifi_ssid));
     assert(nf_config_load(&reloaded)!=ESP_OK);
     assert(!nf_url_valid("http:///",false)); assert(!nf_url_valid("http://user@host/",false));
@@ -126,6 +132,8 @@ int main(void) {
     assert(nf_config_parse("{\"power_profile\":\"ac_power\"}",&base,&out,false));
     assert(!strcmp(out.power_profile,"ac_power"));
     assert(!nf_config_parse("{\"power_profile\":\"turbo\"}",&base,&out,false));
+    assert(nf_config_parse("{\"soft_transition\":true}",&base,&out,false) && out.soft_transition);
+    assert(!nf_config_parse("{\"soft_transition\":1}",&base,&out,false));
     assert(nf_config_parse("{\"schedule\":[{\"days\":\"daily\",\"start\":\"00:00\",\"stop\":\"00:00\",\"every\":\"5m\"}]}",&base,&out,false));
     setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1); tzset();
     struct tm spring={.tm_year=126,.tm_mon=2,.tm_mday=29,.tm_hour=1,.tm_min=59,.tm_isdst=-1};
@@ -139,7 +147,7 @@ int main(void) {
     stored_size=(offsetof(nf_config,timezone)+3)&~(size_t)3;
     assert(nf_config_load(&reloaded)==ESP_OK);
     assert(!strcmp(reloaded.wifi_ssid,base.wifi_ssid));
-    assert(!strcmp(reloaded.power_profile,"always_on") && !reloaded.paused);
+    assert(!strcmp(reloaded.power_profile,"always_on") && !reloaded.paused && !reloaded.soft_transition);
     stored_size=sizeof(nf_config);
     /* Cold boot and software reset wait for connectivity, then allow five
      * full minutes of settings access. Timer wakes never get this delay. */

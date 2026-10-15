@@ -21,6 +21,8 @@ typedef struct {
     uint8_t window_count;
     nf_window windows[NF_MAX_WINDOWS];
     char firmware_version[32]; /* Empty disables automatic OTA. */
+    /* When set, changed images use the centre-out software transition. */
+    uint8_t soft_transition;
 } nf_config;
 void nf_config_default(nf_config *c);
 bool nf_config_valid(const nf_config *c);

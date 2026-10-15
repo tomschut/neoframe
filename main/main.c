@@ -299,31 +299,30 @@ void app_main(void) {
             if (strcmp(config_validator_url,c.config_url)) {
                 memset(&config_validator,0,sizeof(config_validator)); strcpy(config_validator_url,c.config_url);
             }
-            bool due=have_frame && now-last_refresh>=NF_DAY-60;
             bool render=false;
             if (online() && *c.image_url && render_allowed) {
                 size_t n=0; int status=0; nf_validator received;
                 /* TLS certificate dates require SNTP; HTTP can run before sync. */
                 if (!strncmp(c.image_url,"https://",8) && time(NULL)<1700000000) e=ESP_ERR_INVALID_STATE;
-                else e=nf_fetch(c.image_url,due?NULL:&validator,candidate,NF_FRAME_SIZE,&n,&status,&received,60000);
-                if (e==ESP_OK && status==200 && nf_pixels_valid(candidate,n)) render=true;
+                else e=nf_fetch(c.image_url,&validator,candidate,NF_FRAME_SIZE,&n,&status,&received,60000);
+                if (e==ESP_OK && status==200 && nf_pixels_valid(candidate,n)) {
+                    if (have_frame && !memcmp(candidate,cached,NF_FRAME_SIZE)) {
+                        validator=received;
+                        ESP_LOGI(TAG,"Image body unchanged; render skipped");
+                    } else render=true;
+                }
                 else if (e==ESP_OK && status==304) ESP_LOGI(TAG,"Image unchanged");
                 else ESP_LOGW(TAG,"Image fetch rejected: %s, HTTP %d, bytes %u",esp_err_to_name(e),status,(unsigned)n);
                 if (render) {
                     if (!panel_ready) panel_ready=nf_panel_init()==ESP_OK;
-                    e=panel_ready?nf_panel_render(candidate):ESP_ERR_INVALID_STATE;
+                    e=panel_ready?(have_frame && c.soft_transition ? nf_panel_render_bloom(candidate) : nf_panel_render(candidate)):ESP_ERR_INVALID_STATE;
                     render_after=seconds()+NF_MIN_INTERVAL;
                     if (e==ESP_OK) {
                         uint8_t *swap=cached; cached=candidate; candidate=swap;
-                        validator=received; have_frame=true; last_refresh=seconds(); due=false;
+                        validator=received; have_frame=true; last_refresh=seconds();
                         ESP_LOGI(TAG,"Frame rendered successfully");
                     } else ESP_LOGE(TAG,"Panel failed: %s; validator retained",esp_err_to_name(e));
                 }
-            }
-            if (due && !render && panel_ready && render_allowed) {
-                e=nf_panel_render(cached); render_after=seconds()+NF_MIN_INTERVAL;
-                if (e==ESP_OK) last_refresh=seconds();
-                else ESP_LOGE(TAG,"Daily cached refresh failed: %s",esp_err_to_name(e));
             }
             settings_job job={.config=c,.generation=generation,.validator=config_validator};
             if (*c.config_url) xQueueOverwrite(settings_jobs,&job);
