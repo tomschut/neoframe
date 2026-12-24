@@ -176,14 +176,15 @@ serving an already-correctly-oriented frame; there is no on-device rotation.
 
 The entire response is validated before touching the panel. ETag is preferred over
 Last-Modified. Validators are adopted only after successful rendering and are tied
-to the image URL. They intentionally remain in RAM: after reboot the first fetch
-is unconditional, avoiding an incorrect 304 when no cached frame exists.
+to the image URL. After a reboot the panel contents are unknown, so the first fetch
+is unconditional and always rendered.
 Redirects, compressed responses, invalid pixels, truncation and oversize are rejected.
 HTTPS validates the server certificate using the IDF CA bundle and needs correct
 time; SNTP starts with WiFi and the image loop waits for valid time for HTTPS.
 
-Two PSRAM buffers preserve the last successful frame during a failed download.
-Refresh attempts are at least 180 seconds apart, with a 180-second boot cooldown
+Every power profile shares one image path: the device keeps a SHA-256 digest of
+the frame on the panel (in RTC RAM for `low_power`, so it survives timer sleep)
+rather than a second copy of the frame. Refresh attempts are at least 180 seconds apart, with a 180-second boot cooldown
 to protect against repeated power cycling. Unchanged HTTP responses (`304`) and
 identical `200` image bodies are never rendered. After the first image, changed
 images use a two-step centre-out partial-window reveal before the clean final
@@ -206,8 +207,9 @@ Interval must be an integer from 180 to 86400 seconds. Times must be valid HH:MM
 for changed images, while `false` uses the original single full refresh.
 Duplicate keys, unknown fields, wrong types, overlong strings, malformed/partial JSON,
 HTTP errors and oversized JSON are ignored. WiFi credentials and `config_url` cannot
-be changed remotely. Optional `power_profile` accepts `low_power`, `always_on`, or
-`ac_power` (see "Scheduled deep sleep" below).
+be changed remotely. Optional `power_profile` accepts `low_power` or `ac_power` (see
+"Scheduled deep sleep" below). The retired `always_on` is still accepted and
+stored as `ac_power`.
 
 Settings fetches run in a separate lower-priority task after an image cycle, with
 a 4096-byte cap, a 2-second socket timeout and a 4-second body deadline. DNS/connect
@@ -282,7 +284,7 @@ not emulate the radio, real NVS power loss, FreeRTOS scheduling or panel electro
 the settings page stays available for at least five minutes after WiFi connects,
 even with `low_power` selected or outside the active schedule. Connection time and
 initial captive-portal setup do not consume this window. You can edit settings or
-use the WiFi-reset button during it; choosing `always_on` or `ac_power` keeps the
+use the WiFi-reset button during it; choosing `ac_power` keeps the
 device awake afterward. Low-power image updates begin after this recovery window.
 Normal scheduled timer wakes skip the window and perform the usual update/sleep
 cycle. If WiFi cannot connect after a manual reboot, the normal 10-attempt portal
@@ -317,18 +319,18 @@ In low_power the device wakes, connects, fetches settings first, commits valid
 changes to NVS, optionally renders, and deep sleeps. Outside every window it
 sleeps until the next opening. ETag is preferred over Last-Modified; validators
 survive timer deep sleep. Invalid responses retain saved settings. Unchanged
-settings do not write NVS. Image requests are unconditional after sleep because
-the PSRAM image cache is lost.
+settings do not write NVS. Image validators and the digest of the frame on the
+panel also survive timer deep sleep, so unchanged images are not redrawn.
 
 Home Assistant changes `paused` on your **settings server**, preserving the rest
 of the schema and updating its ETag/Last-Modified. Paused devices skip rendering
 but still wake at scheduled check times to discover resume. Overnight changes
 are read at the next window opening. The device cannot receive requests during
-deep sleep; the last picture remains visible. Set `power_profile` to `always_on`
+deep sleep; the last picture remains visible. Set `power_profile` to `ac_power`
 in the remote response to regain persistent local web access on the next wake.
 Local POST /schedule accepts the same JSON and queues it for validation/storage.
 
-A third `power_profile`, `ac_power`, is for a frame that's permanently mains-powered
+The other `power_profile`, `ac_power` (the default), is for a frame that's permanently mains-powered
 and has no reason to sleep or save power, but should still follow the same
 `schedule`/`paused` behavior as a battery-powered (`low_power`) frame - for
 example only showing the photo during the day, or letting Home Assistant pause
@@ -336,7 +338,8 @@ it, without ever losing settings-page/WiFi access to do so. It evaluates the
 same schedule/`paused` gate as `low_power` to decide whether to render, but
 never sleeps and never stops the settings page or WiFi: the device stays fully
 reachable at all times, and `config_url`/serial changes keep applying
-immediately, same as `always_on`. It's also useful for validating a `schedule`
+immediately. For an all-day frame, use an active window whose start equals its
+stop (24 hours). Rendering waits for a synchronized clock. It's also useful for validating a `schedule`
 and `timezone` against the real clock and windows before committing to
 `low_power`, where a mistake is only visible/fixable at the next wake. In
 `ac_power`, polling cadence outside the render gate still follows the schedule
@@ -345,7 +348,7 @@ than `update_interval_s`.
 
 The old daily active_start/active_end/update_interval_s contract is also accepted
 when no schedule has been configured. Existing v1 configs migrate with credentials
-preserved and always_on selected, since low_power previously did not deep sleep.
+preserved and ac_power selected, since low_power previously did not deep sleep.
 Cold boots retain the 180-second guard; timer wakes use retained last-render time.
 Network/time acquisition is bounded; without a valid clock, rendering is skipped
 and retried after update_interval_s (600 seconds by default). The panel rail is
@@ -377,7 +380,7 @@ be installed. Failures preserve the running firmware and retry on a later
 cycle, including when the settings service returns HTTP 304. Saved requests
 also survive reboot and temporary settings-server failures.
 
-In `ac_power` and `always_on`, the request is checked when queued remote
+In `ac_power`, the request is checked when queued remote
 settings are applied in the normal polling loop. The local Pause button
 suspends that loop; remote `paused` in `ac_power` only suppresses rendering.
 Remove both firmware fields from the settings response to cancel future

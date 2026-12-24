@@ -97,19 +97,9 @@ static esp_err_t render_window(const uint8_t *frame, unsigned x, unsigned y,
     return e;
 }
 
-esp_err_t nf_panel_render_bloom(const uint8_t *frame) {
-    if (!spi || !nf_pixels_valid(frame,NF_FRAME_SIZE)) return ESP_ERR_INVALID_ARG;
-    /* The two centre-out windows are deliberately modest: colour E Ink needs
-     * a complete waveform for every stage, so more stages become impractical. */
-    esp_err_t e=render_window(frame,400,532,400,536);
-    if (e==ESP_OK) e=render_window(frame,200,266,800,1068);
-    if (e==ESP_OK) e=nf_panel_render(frame);
-    if (e!=ESP_OK) gpio_set_level(SW,0);
-    return e;
-}
-
-esp_err_t nf_panel_render(const uint8_t *frame) {
-    if (!spi || !nf_pixels_valid(frame, NF_FRAME_SIZE)) return ESP_ERR_INVALID_ARG;
+/* Powers the analog rail and resets the controllers into the reference
+ * configuration; their registers do not survive SW_C being de-asserted. */
+static esp_err_t wake(void) {
     esp_err_t e;
 #define TRY(x) do { e=(x); if (e != ESP_OK) goto done; } while(0)
     gpio_set_level(SW, 1); vTaskDelay(pdMS_TO_TICKS(20));
@@ -126,6 +116,14 @@ esp_err_t nf_panel_render(const uint8_t *frame) {
     };
     for (size_t i=0; i<sizeof(init)/sizeof(init[0]); ++i)
         TRY(reg(init[i].mask, init[i].cmd, init[i].data, init[i].n));
+done:
+    select_mask(0);
+    return e;
+}
+esp_err_t nf_panel_render(const uint8_t *frame) {
+    if (!spi || !nf_pixels_valid(frame, NF_FRAME_SIZE)) return ESP_ERR_INVALID_ARG;
+    esp_err_t e;
+    TRY(wake());
     for (unsigned cs=0; cs<2; ++cs) {
         select_mask(1U<<cs); TRY(command(0x10, NULL, 0));
         for (unsigned row=0; row<NF_ROWS; ++row) {
@@ -145,6 +143,18 @@ done:
     return e;
 #undef TRY
 }
+esp_err_t nf_panel_render_bloom(const uint8_t *frame) {
+    if (!spi || !nf_pixels_valid(frame,NF_FRAME_SIZE)) return ESP_ERR_INVALID_ARG;
+    /* The two centre-out windows are deliberately modest: colour E Ink needs
+     * a complete waveform for every stage, so more stages become impractical. */
+    esp_err_t e=wake();
+    if (e==ESP_OK) e=render_window(frame,400,532,400,536);
+    if (e==ESP_OK) e=render_window(frame,200,266,800,1068);
+    if (e==ESP_OK) e=nf_panel_render(frame);
+    if (e!=ESP_OK) gpio_set_level(SW,0);
+    return e;
+}
+
 void nf_panel_sleep(void) {
     gpio_set_level(SW, 0);
 }

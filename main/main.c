@@ -1,5 +1,6 @@
 #include "config.h"
 #include "http.h"
+#include "image.h"
 #include "panel.h"
 #include "portal.h"
 #include "webui.h"
@@ -188,11 +189,10 @@ void app_main(void) {
     int64_t settings_ready_at=-1;
     if (nf_webui_start(&c,serial_messages,&paused)!=ESP_OK)
         ESP_LOGW(TAG,"Settings page unavailable; serial configuration still works");
-    uint8_t *candidate=heap_caps_malloc(NF_FRAME_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    uint8_t *cached=heap_caps_malloc(NF_FRAME_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if (!candidate || !cached) ESP_LOGE(TAG,"PSRAM frame allocation failed; serial configuration remains available");
-    bool panel_ready=false, have_frame=false, ota_confirmed=false;
-    nf_validator validator={0}; char validator_url[512]={0};
+    uint8_t *frame=heap_caps_malloc(NF_FRAME_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (!frame) ESP_LOGE(TAG,"PSRAM frame allocation failed; serial configuration remains available");
+    bool ota_confirmed=false;
+    nf_image_state image={0};
     nf_validator config_validator={0}; char config_validator_url[512]={0};
     uint32_t generation=0, backoff=1, failed_connects=0;
     int64_t connect_at=0, next_poll=0, last_refresh=0;
@@ -273,16 +273,14 @@ void app_main(void) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        bool ac_mode=!strcmp(c.power_profile,"ac_power");
-        if (ac_mode) { setenv("TZ",c.timezone,1); tzset(); }
-        bool ac_clock_ok=time(NULL)>=1700000000;
+        setenv("TZ",c.timezone,1); tzset();
+        bool clock_ok=time(NULL)>=1700000000;
         /* ac_power mirrors low_power's window+paused gate on rendering only,
          * never on settings polling, and never sleeps or drops the portal -
          * for a mains-powered frame that has no reason to save power but
          * still wants the same schedule/paused behavior as battery mode. */
-        bool render_allowed=!ac_mode ||
-            (ac_clock_ok && nf_schedule_now(&c,time(NULL)) && !c.paused);
-        if (!paused && now>=next_poll && now>=render_after && candidate && cached) {
+        bool render_allowed=clock_ok && nf_schedule_now(&c,time(NULL)) && !c.paused;
+        if (!paused && now>=next_poll && now>=render_after && frame) {
             settings_result *r;
             while (xQueueReceive(settings_results,&r,0)==pdTRUE) {
                 if (r->generation==generation && apply(&c,r->json,true,&generation)) {
@@ -293,42 +291,19 @@ void app_main(void) {
                 free(r);
             }
             if (online()) nf_ota_apply_requested(c.firmware_url,c.firmware_version);
-            if (strcmp(validator_url,c.image_url)) {
-                memset(&validator,0,sizeof(validator)); strcpy(validator_url,c.image_url);
-            }
             if (strcmp(config_validator_url,c.config_url)) {
                 memset(&config_validator,0,sizeof(config_validator)); strcpy(config_validator_url,c.config_url);
             }
-            bool render=false;
             if (online() && *c.image_url && render_allowed) {
-                size_t n=0; int status=0; nf_validator received;
-                /* TLS certificate dates require SNTP; HTTP can run before sync. */
-                if (!strncmp(c.image_url,"https://",8) && time(NULL)<1700000000) e=ESP_ERR_INVALID_STATE;
-                else e=nf_fetch(c.image_url,&validator,candidate,NF_FRAME_SIZE,&n,&status,&received,60000);
-                if (e==ESP_OK && status==200 && nf_pixels_valid(candidate,n)) {
-                    if (have_frame && !memcmp(candidate,cached,NF_FRAME_SIZE)) {
-                        validator=received;
-                        ESP_LOGI(TAG,"Image body unchanged; render skipped");
-                    } else render=true;
-                }
-                else if (e==ESP_OK && status==304) ESP_LOGI(TAG,"Image unchanged");
-                else ESP_LOGW(TAG,"Image fetch rejected: %s, HTTP %d, bytes %u",esp_err_to_name(e),status,(unsigned)n);
-                if (render) {
-                    if (!panel_ready) panel_ready=nf_panel_init()==ESP_OK;
-                    e=panel_ready?(have_frame && c.soft_transition ? nf_panel_render_bloom(candidate) : nf_panel_render(candidate)):ESP_ERR_INVALID_STATE;
-                    render_after=seconds()+NF_MIN_INTERVAL;
-                    if (e==ESP_OK) {
-                        uint8_t *swap=cached; cached=candidate; candidate=swap;
-                        validator=received; have_frame=true; last_refresh=seconds();
-                        ESP_LOGI(TAG,"Frame rendered successfully");
-                    } else ESP_LOGE(TAG,"Panel failed: %s; validator retained",esp_err_to_name(e));
-                }
+                nf_image_result r=nf_image_update(&image,&c,frame);
+                if (r==NF_IMAGE_RENDERED || r==NF_IMAGE_RENDER_FAILED) render_after=seconds()+NF_MIN_INTERVAL;
+                if (r==NF_IMAGE_RENDERED) last_refresh=seconds();
             }
             settings_job job={.config=c,.generation=generation,.validator=config_validator};
             if (*c.config_url) xQueueOverwrite(settings_jobs,&job);
-            next_poll=seconds()+(ac_mode && ac_clock_ok ?
+            next_poll=seconds()+(clock_ok ?
                 nf_schedule_next(&c,time(NULL)) : c.update_interval_s);
-            if (have_frame && next_poll>last_refresh+NF_DAY-60) next_poll=last_refresh+NF_DAY-60;
+            if (image.shown && next_poll>last_refresh+NF_DAY-60) next_poll=last_refresh+NF_DAY-60;
             if (next_poll<render_after) next_poll=render_after;
         }
         vTaskDelay(pdMS_TO_TICKS(1000));

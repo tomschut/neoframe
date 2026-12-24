@@ -1,6 +1,7 @@
 #include "lowpower.h"
 #include "schedule.h"
 #include "http.h"
+#include "image.h"
 #include "panel.h"
 #include "ota.h"
 #include "esp_attr.h"
@@ -11,7 +12,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "driver/gpio.h"
-#include "mbedtls/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <time.h>
@@ -22,20 +22,15 @@ static const char *TAG="neoframe-sleep";
 /* RTC RAM survives timer sleep, not power loss. NVS owns the actual settings. */
 static RTC_DATA_ATTR nf_validator settings_validator;
 static RTC_DATA_ATTR char settings_url[512];
-static RTC_DATA_ATTR nf_validator image_validator;
-static RTC_DATA_ATTR char image_url[512];
-/* The frame itself lives in PSRAM and is lost in deep sleep.  Keeping a
- * digest in RTC RAM lets us reject an unchanged 200 response when a proxy or
- * server fails to honour the conditional request. */
-static RTC_DATA_ATTR uint8_t image_digest[32];
-static RTC_DATA_ATTR bool image_digest_valid;
+/* The frame itself lives in PSRAM and is lost in deep sleep; its digest and
+ * validator are enough to recognise it again. */
+static RTC_DATA_ATTR nf_image_state image;
 static RTC_DATA_ATTR time_t last_render;
 void nf_lowpower_cycle(nf_config *c) {
     bool timer=esp_sleep_get_wakeup_cause()==ESP_SLEEP_WAKEUP_TIMER;
     if (!timer) {
         memset(&settings_validator,0,sizeof(settings_validator)); *settings_url=0;
-        memset(&image_validator,0,sizeof(image_validator)); *image_url=0;
-        image_digest_valid=false; last_render=0;
+        memset(&image,0,sizeof(image)); last_render=0;
     }
     /* Bound unavailable-network wake time; retry on the next scheduled wake. */
     esp_netif_ip_info_t ip;
@@ -81,32 +76,8 @@ void nf_lowpower_cycle(nf_config *c) {
         if (nf_schedule_now(c,now)) {
             uint8_t *frame=heap_caps_malloc(NF_FRAME_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if (frame) {
-                nf_validator got; size_t n; int status;
-                if (strcmp(image_url,c->image_url)) {
-                    memset(&image_validator,0,sizeof(image_validator));
-                    image_digest_valid=false;
-                    strcpy(image_url,c->image_url);
-                }
-                esp_err_t e=nf_fetch(c->image_url,&image_validator,frame,NF_FRAME_SIZE,&n,&status,&got,60000);
-                if (e==ESP_OK && status==200 && nf_pixels_valid(frame,n)) {
-                    uint8_t digest[sizeof(image_digest)];
-                    mbedtls_sha256_ret(frame,n,digest,0);
-                    if (image_digest_valid && !memcmp(digest,image_digest,sizeof(digest))) {
-                        image_validator=got;
-                        ESP_LOGI(TAG,"Image body unchanged; render skipped");
-                    } else {
-                        e=nf_panel_init();
-                        if (e==ESP_OK) e=nf_panel_render(frame);
-                        if (e==ESP_OK) {
-                            memcpy(image_digest,digest,sizeof(digest));
-                            image_digest_valid=true;
-                            image_validator=got;
-                            last_render=time(NULL);
-                        }
-                        ESP_LOGI(TAG,"Render result: %s",esp_err_to_name(e));
-                    }
-                } else if (e==ESP_OK && status==304) ESP_LOGI(TAG,"Image unchanged; render skipped");
-                else ESP_LOGW(TAG,"Image rejected: %s, HTTP %d",esp_err_to_name(e),status);
+                nf_image_result r=nf_image_update(&image,c,frame);
+                if (r==NF_IMAGE_RENDERED || r==NF_IMAGE_RENDER_FAILED) last_render=time(NULL);
                 free(frame);
             }
         }

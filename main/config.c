@@ -37,7 +37,7 @@ void nf_config_default(nf_config *c) {
     memset(c, 0, sizeof(*c));
     c->version = 4; c->update_interval_s = 600; c->led_enabled = 1;
     strcpy(c->active_start, "08:00"); strcpy(c->active_end, "00:00");
-    strcpy(c->power_profile, "always_on");
+    strcpy(c->power_profile, "ac_power");
     strcpy(c->timezone, "CET-1CEST,M3.5.0,M10.5.0/3");
 }
 bool nf_config_valid(const nf_config *c) {
@@ -60,8 +60,7 @@ bool nf_config_valid(const nf_config *c) {
         nf_url_valid(c->image_url, true) && nf_url_valid(c->config_url, true) &&
         nf_url_valid(c->firmware_url, true) && (!*c->firmware_version || *c->firmware_url) &&
         nf_time_valid(c->active_start) && nf_time_valid(c->active_end) && c->led_enabled <= 1 &&
-        (!strcmp(c->power_profile, "low_power") || !strcmp(c->power_profile, "always_on") ||
-            !strcmp(c->power_profile, "ac_power"));
+        (!strcmp(c->power_profile, "low_power") || !strcmp(c->power_profile, "ac_power"));
 }
 bool nf_config_parse(const char *json, const nf_config *base, nf_config *out, bool remote) {
     if (!json || strstr(json,"\\u0000")) return false;
@@ -141,6 +140,8 @@ bool nf_config_parse(const char *json, const nf_config *base, nf_config *out, bo
         } else ok = false;
 #undef STR_FIELD
     }
+    /* always_on was folded into ac_power; older settings servers still send it. */
+    if (!strcmp(next.power_profile, "always_on")) strcpy(next.power_profile, "ac_power");
     ok = ok && nf_config_valid(&next) && (!remote || nf_url_valid(next.image_url, false));
     cJSON_Delete(root);
     if (ok) *out = next;
@@ -161,13 +162,14 @@ esp_err_t nf_config_load(nf_config *c) {
         strcpy(stored.timezone,"CET-1CEST,M3.5.0,M10.5.0/3");
         stored.paused=0;
         /* Old low_power was inert: do not put an existing wall device to sleep on upgrade. */
-        strcpy(stored.power_profile,"always_on");
+        strcpy(stored.power_profile,"ac_power");
     } else if (stored.version==2 && n==offsetof(nf_config,firmware_version)) {
         stored.version=4;
     } else if (stored.version==3 && n==offsetof(nf_config,soft_transition)) {
         stored.version=4;
         stored.soft_transition=0;
     } else if (n != sizeof(stored)) return ESP_ERR_INVALID_ARG;
+    if (!strcmp(stored.power_profile,"always_on")) strcpy(stored.power_profile,"ac_power");
     if (!nf_config_valid(&stored)) return ESP_ERR_INVALID_ARG;
     *c = stored; return ESP_OK;
 }

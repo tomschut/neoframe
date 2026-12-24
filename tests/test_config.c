@@ -131,6 +131,8 @@ int main(void) {
     assert(!nf_config_parse("{\"timezone\":\"Europe/NotReal\"}",&base,&out,false));
     assert(nf_config_parse("{\"power_profile\":\"ac_power\"}",&base,&out,false));
     assert(!strcmp(out.power_profile,"ac_power"));
+    assert(nf_config_parse("{\"power_profile\":\"always_on\"}",&base,&out,false));
+    assert(!strcmp(out.power_profile,"ac_power"));
     assert(!nf_config_parse("{\"power_profile\":\"turbo\"}",&base,&out,false));
     assert(nf_config_parse("{\"soft_transition\":true}",&base,&out,false) && out.soft_transition);
     assert(!nf_config_parse("{\"soft_transition\":1}",&base,&out,false));
@@ -147,7 +149,7 @@ int main(void) {
     stored_size=(offsetof(nf_config,timezone)+3)&~(size_t)3;
     assert(nf_config_load(&reloaded)==ESP_OK);
     assert(!strcmp(reloaded.wifi_ssid,base.wifi_ssid));
-    assert(!strcmp(reloaded.power_profile,"always_on") && !reloaded.paused && !reloaded.soft_transition);
+    assert(!strcmp(reloaded.power_profile,"ac_power") && !reloaded.paused && !reloaded.soft_transition);
     stored_size=sizeof(nf_config);
     /* Cold boot and software reset wait for connectivity, then allow five
      * full minutes of settings access. Timer wakes never get this delay. */
