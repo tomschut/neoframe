@@ -46,7 +46,7 @@ nf_image_result nf_image_update(nf_image_state *s, const nf_config *c, uint8_t *
     }
     if (!panel_ready) panel_ready=nf_panel_init()==ESP_OK;
     e=!panel_ready ? ESP_ERR_INVALID_STATE :
-        s->shown && c->soft_transition ? nf_panel_render_bloom(frame) : nf_panel_render(frame);
+        nf_panel_render(frame);
     if (e!=ESP_OK) {
         ESP_LOGE(TAG,"Panel failed: %s; validator retained",esp_err_to_name(e));
         return NF_IMAGE_RENDER_FAILED;

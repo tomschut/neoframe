@@ -35,7 +35,7 @@ esp_err_t nf_config_reset_wifi(nf_config *c) {
 }
 void nf_config_default(nf_config *c) {
     memset(c, 0, sizeof(*c));
-    c->version = 4; c->update_interval_s = 600; c->led_enabled = 1;
+    c->version = 5; c->update_interval_s = 600; c->led_enabled = 1;
     strcpy(c->active_start, "08:00"); strcpy(c->active_end, "00:00");
     strcpy(c->power_profile, "ac_power");
     strcpy(c->timezone, "CET-1CEST,M3.5.0,M10.5.0/3");
@@ -56,7 +56,7 @@ bool nf_config_valid(const nf_config *c) {
     if (n && n < 8) return false;
     if (n == 64) for (size_t i = 0; i < n; ++i)
         if (!strchr("0123456789abcdefABCDEF", c->wifi_pass[i])) return false;
-    return c->version == 4 && c->paused <= 1 && c->soft_transition <= 1 && *c->timezone && c->update_interval_s >= NF_MIN_INTERVAL && c->update_interval_s <= NF_DAY &&
+    return c->version == 5 && c->paused <= 1 && *c->timezone && c->update_interval_s >= NF_MIN_INTERVAL && c->update_interval_s <= NF_DAY &&
         nf_url_valid(c->image_url, true) && nf_url_valid(c->config_url, true) &&
         nf_url_valid(c->firmware_url, true) && (!*c->firmware_version || *c->firmware_url) &&
         nf_time_valid(c->active_start) && nf_time_valid(c->active_end) && c->led_enabled <= 1 &&
@@ -134,9 +134,6 @@ bool nf_config_parse(const char *json, const nf_config *base, nf_config *out, bo
         } else if (!strcmp(k, "led_enabled")) {
             if (!cJSON_IsBool(item)) ok = false;
             else next.led_enabled = cJSON_IsTrue(item);
-        } else if (!strcmp(k, "soft_transition")) {
-            if (!cJSON_IsBool(item)) ok = false;
-            else next.soft_transition = cJSON_IsTrue(item);
         } else ok = false;
 #undef STR_FIELD
     }
@@ -147,27 +144,35 @@ bool nf_config_parse(const char *json, const nf_config *base, nf_config *out, bo
     if (ok) *out = next;
     return ok;
 }
+/* v5 is v3's layout. v4 added one byte after firmware_version, the last field. */
+_Static_assert(offsetof(nf_config,firmware_version)+sizeof(((nf_config*)0)->firmware_version)==sizeof(nf_config),
+    "firmware_version must stay the last field for v4 migration");
+#define NF_CONFIG_V4_SIZE ((sizeof(nf_config)+1+_Alignof(nf_config)-1)&~(_Alignof(nf_config)-1))
 esp_err_t nf_config_load(nf_config *c) {
     nf_config_default(c);
     nvs_handle_t h;
     esp_err_t e = nvs_open("neoframe", NVS_READONLY, &h);
     if (e != ESP_OK) return e;
-    nf_config stored={0}; size_t n = sizeof(stored);
-    e = nvs_get_blob(h, "config", &stored, &n); nvs_close(h);
+    /* Room for the v4 blob, which is one (padded) byte longer than v5. */
+    struct { nf_config c; uint8_t tail[8]; } raw={0}; size_t n = sizeof(raw);
+    e = nvs_get_blob(h, "config", &raw, &n); nvs_close(h);
     if (e != ESP_OK) return e;
+    nf_config stored=raw.c;
     /* v1 used this exact prefix, rounded to four-byte struct alignment. */
     size_t legacy_size = (offsetof(nf_config, timezone) + 3) & ~(size_t)3;
     if (stored.version == 1 && n == legacy_size) {
-        stored.version=4;
+        stored.version=5;
         strcpy(stored.timezone,"CET-1CEST,M3.5.0,M10.5.0/3");
         stored.paused=0;
         /* Old low_power was inert: do not put an existing wall device to sleep on upgrade. */
         strcpy(stored.power_profile,"ac_power");
     } else if (stored.version==2 && n==offsetof(nf_config,firmware_version)) {
-        stored.version=4;
-    } else if (stored.version==3 && n==offsetof(nf_config,soft_transition)) {
-        stored.version=4;
-        stored.soft_transition=0;
+        stored.version=5;
+    } else if (stored.version==3 && n==sizeof(nf_config)) {
+        stored.version=5;
+    } else if (stored.version==4 && n==NF_CONFIG_V4_SIZE) {
+        /* v4 appended the retired soft_transition byte; v5 drops it. */
+        stored.version=5;
     } else if (n != sizeof(stored)) return ESP_ERR_INVALID_ARG;
     if (!strcmp(stored.power_profile,"always_on")) strcpy(stored.power_profile,"ac_power");
     if (!nf_config_valid(&stored)) return ESP_ERR_INVALID_ARG;
